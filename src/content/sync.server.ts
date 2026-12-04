@@ -12,13 +12,14 @@
 // limitations under the License.
 
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { promisify } from 'node:util';
+import { createGunzip } from 'node:zlib';
 import * as tar from 'tar';
 import { loadConfig, rootDir, type SourceConfig } from './config.server.ts';
 import {
@@ -54,22 +55,35 @@ export async function downloadDocs(source: SourceConfig, sha: string, destinatio
   const docsDir = source.docsDir.replace(/^\/+|\/+$/g, '');
   const depth = docsDir.split('/').length;
   const staging = `${destination}.staging`;
+  const archive = `${destination}.archive`;
   const previous = `${destination}.previous`;
   await rm(staging, { recursive: true, force: true });
   await mkdir(staging, { recursive: true });
   try {
+    await rm(archive, { force: true });
     await pipeline(
       Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>),
-      tar.x({
-        cwd: staging,
-        strip: 1 + depth,
-        // The first segment of each entry is the archive root folder `<repo>-<sha>`.
-        filter: (path) => path.split('/').slice(1, 1 + depth).join('/') === docsDir && path.split('/').length > 1 + depth,
-      }),
+      createWriteStream(archive, { flags: 'wx' }),
+    );
+    await tar.x({
+      file: archive,
+      cwd: staging,
+      strip: 1 + depth,
+      strict: true,
+      // The first segment of each entry is the archive root folder `<repo>-<sha>`.
+      filter: (path) => path.split('/').slice(1, 1 + depth).join('/') === docsDir && path.split('/').length > 1 + depth,
+    });
+    // Tar can stop at the end marker before validating the gzip trailer.
+    await pipeline(
+      createReadStream(archive),
+      createGunzip(),
+      new Writable({ write(_chunk, _encoding, callback) { callback(); } }),
     );
   } catch (error) {
     await rm(staging, { recursive: true, force: true });
     throw error;
+  } finally {
+    await rm(archive, { force: true });
   }
   await rm(previous, { recursive: true, force: true });
   if (existsSync(destination)) {
