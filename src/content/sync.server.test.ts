@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SourceConfig } from './config.server';
@@ -61,13 +62,24 @@ describe('downloadDocs', () => {
     expect(existsSync(join(destination, 'overview.md'))).toBe(false);
     expect(existsSync(join(destination, 'README.md'))).toBe(false);
     expect(existsSync(`${destination}.staging`)).toBe(false);
+    expect(existsSync(`${destination}.archive`)).toBe(false);
     expect(existsSync(`${destination}.previous`)).toBe(false);
   });
 
   it('keeps the previous content when the download fails in the middle', async () => {
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'perses-abc', 'docs'), { recursive: true });
+    writeFileSync(join(repo, 'perses-abc', 'docs', 'overview.md'), 'new version');
+    const body = await archive(repo);
+    let sent = false;
     const stream = new Readable({
       read() {
-        this.destroy(new Error('connection reset'));
+        if (!sent) {
+          sent = true;
+          this.push(Buffer.from(body.slice(0, Math.floor(body.byteLength / 2))));
+        } else {
+          this.destroy(new Error('connection reset'));
+        }
       },
     });
     vi.stubGlobal('fetch', async () => new Response(Readable.toWeb(stream) as ReadableStream));
@@ -76,5 +88,60 @@ describe('downloadDocs', () => {
 
     expect(readFileSync(join(destination, 'overview.md'), 'utf8')).toBe('previous version');
     expect(existsSync(`${destination}.staging`)).toBe(false);
+    expect(existsSync(`${destination}.archive`)).toBe(false);
+  });
+
+  it('keeps the previous content when the gzip trailer is truncated', async () => {
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'perses-abc', 'docs'), { recursive: true });
+    writeFileSync(join(repo, 'perses-abc', 'docs', 'overview.md'), 'new version');
+    const body = await archive(repo);
+    vi.stubGlobal('fetch', async () => new Response(body.slice(0, -8)));
+
+    await expect(downloadDocs(source, 'abc', destination)).rejects.toThrow('unexpected end of file');
+
+    expect(readFileSync(join(destination, 'overview.md'), 'utf8')).toBe('previous version');
+    expect(existsSync(`${destination}.staging`)).toBe(false);
+    expect(existsSync(`${destination}.archive`)).toBe(false);
+  });
+
+  it('keeps the previous content when an archive entry is corrupt', async () => {
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'perses-abc', 'docs'), { recursive: true });
+    writeFileSync(join(repo, 'perses-abc', 'docs', 'overview.md'), 'new version');
+    const body = gunzipSync(Buffer.from(await archive(repo)));
+    body[0] = body[0]! ^ 1;
+    vi.stubGlobal('fetch', async () => new Response(gzipSync(body)));
+
+    await expect(downloadDocs(source, 'abc', destination)).rejects.toThrow('checksum failure');
+
+    expect(readFileSync(join(destination, 'overview.md'), 'utf8')).toBe('previous version');
+    expect(existsSync(`${destination}.staging`)).toBe(false);
+    expect(existsSync(`${destination}.archive`)).toBe(false);
+  });
+
+  it('keeps the previous content when the response fails after the archive data', async () => {
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'perses-abc', 'docs'), { recursive: true });
+    writeFileSync(join(repo, 'perses-abc', 'docs', 'overview.md'), 'new version');
+    const body = await archive(repo);
+    let sent = false;
+    const stream = new Readable({
+      read() {
+        if (!sent) {
+          sent = true;
+          this.push(Buffer.from(body));
+        } else {
+          this.destroy(new Error('connection reset'));
+        }
+      },
+    });
+    vi.stubGlobal('fetch', async () => new Response(Readable.toWeb(stream) as ReadableStream));
+
+    await expect(downloadDocs(source, 'abc', destination)).rejects.toThrow('connection reset');
+
+    expect(readFileSync(join(destination, 'overview.md'), 'utf8')).toBe('previous version');
+    expect(existsSync(`${destination}.staging`)).toBe(false);
+    expect(existsSync(`${destination}.archive`)).toBe(false);
   });
 });
