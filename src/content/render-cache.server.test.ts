@@ -13,9 +13,10 @@
 
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  codeFingerprint,
   pageCacheKey,
   pruneRenderCache,
   readCacheEntry,
@@ -103,6 +104,76 @@ function prerender(paths: string[]): string {
   return `var prerender = [\n${paths.map((path) => `\t${JSON.stringify(path)}`).join(',\n')}\n];`;
 }
 
+// Writes flat packages in node_modules, each with a manifest and an entry point.
+function writePackages(root: string, packages: Record<string, string>) {
+  for (const [name, version] of Object.entries(packages)) {
+    const dir = join(root, 'node_modules', name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, version, type: 'module', exports: './index.js' }));
+    writeFileSync(join(dir, 'index.js'), 'export default 1;');
+  }
+}
+
+describe('codeFingerprint', () => {
+  const roots: string[] = [];
+
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }));
+  });
+
+  function website(files: Record<string, string>, packages: Record<string, string> = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'perses-website-code-'));
+    roots.push(root);
+    vi.stubEnv('WEBSITE_ROOT', root);
+    for (const [path, contents] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), contents);
+    }
+    writePackages(root, packages);
+  }
+
+  const base = {
+    'src/content/docs.server.ts': "import { r } from './markdown.ts';\nimport p from 'pkg-md';",
+    'src/content/markdown.ts': 'export const r = 1;',
+    'src/content/blog.server.ts': "import f from 'pkg-blog';",
+    'website.yaml': 'docs: {}',
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'",
+  };
+  const basePackages = { 'pkg-md': '1.0.0', 'pkg-blog': '1.0.0', vitest: '5.0.0' };
+
+  const fp = (files: Record<string, string> = {}, packages: Record<string, string> = {}) => {
+    website({ ...base, ...files }, { ...basePackages, ...packages });
+    return codeFingerprint('src/content/docs.server.ts', ['website.yaml']);
+  };
+
+  it('ignores the code and the packages the entry does not import', () => {
+    const reference = fp();
+    expect(fp({ 'src/content/blog.server.ts': "import f from 'pkg-blog';\nexport const g = 2;" })).toBe(reference);
+    expect(fp({}, { 'pkg-blog': '2.0.0', vitest: '6.0.0' })).toBe(reference);
+    expect(fp({ 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n# bump" })).toBe(reference);
+  });
+
+  it('changes with the modules reached from the entry, the extra paths and their packages', () => {
+    const reference = fp();
+    expect(fp({ 'src/content/markdown.ts': 'export const r = 2;' })).not.toBe(reference);
+    expect(fp({ 'website.yaml': 'docs: { sources: [] }' })).not.toBe(reference);
+    expect(fp({}, { 'pkg-md': '1.0.1' })).not.toBe(reference);
+  });
+
+  it('hashes src and the lockfile when an import cannot be resolved', () => {
+    const missing = { 'src/content/docs.server.ts': "import p from 'not-installed';" };
+    const reference = fp(missing);
+    expect(fp({ ...missing, 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n# bump" })).not.toBe(reference);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unable to resolve'));
+  });
+});
+
 describe('serverBuildFingerprint', () => {
   const roots: string[] = [];
 
@@ -117,13 +188,15 @@ describe('serverBuildFingerprint', () => {
   });
 
   // Each server build is in `build/server` of its own website root, as the location of the files is hashed too.
-  function serverBuild(code: string): string {
+  function serverBuild(code: string, packages: Record<string, string> = {}, lockfile = ''): string {
     const root = mkdtempSync(join(tmpdir(), 'perses-website-server-build-'));
     roots.push(root);
     vi.stubEnv('WEBSITE_ROOT', root);
     const dir = join(root, 'build', 'server');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'index.js'), code);
+    writePackages(root, packages);
+    writeFileSync(join(root, 'pnpm-lock.yaml'), lockfile);
     return dir;
   }
 
@@ -148,6 +221,26 @@ describe('serverBuildFingerprint', () => {
 
     expect(serverBuildFingerprint(serverBuild('var prerender = ["/docs/"].concat(paths);\n'))).not.toBe(reference);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('list of the prerendered paths was not found'));
+  });
+
+  it('changes with the version of the packages imported by the server build', () => {
+    const code = `import { a } from "pkg-a";\n${prerender(['/'])}\n`;
+    expect(serverBuildFingerprint(serverBuild(code, { 'pkg-a': '1.0.0' }))).not.toBe(
+      serverBuildFingerprint(serverBuild(code, { 'pkg-a': '1.1.0' })),
+    );
+  });
+
+  it('ignores the packages and the lockfile the server build does not depend on', () => {
+    const code = `import { a } from "pkg-a";\n${prerender(['/'])}\n`;
+    expect(serverBuildFingerprint(serverBuild(code, { 'pkg-a': '1.0.0', vitest: '5.0.0' }, 'a'))).toBe(
+      serverBuildFingerprint(serverBuild(code, { 'pkg-a': '1.0.0', vitest: '6.0.0' }, 'b')),
+    );
+  });
+
+  it('hashes the lockfile when a package imported by the server build cannot be resolved', () => {
+    const code = `import { a } from "not-installed";\n${prerender(['/'])}\n`;
+    expect(serverBuildFingerprint(serverBuild(code, {}, 'a'))).not.toBe(serverBuildFingerprint(serverBuild(code, {}, 'b')));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unable to resolve'));
   });
 });
 

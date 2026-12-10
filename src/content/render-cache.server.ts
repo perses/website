@@ -22,6 +22,7 @@ import { createHash, type Hash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { cacheDir, rootDir } from './config.server.ts';
+import { collectModuleGraph, installedPackages, parseImports } from './dependencies.server.ts';
 
 export type RenderCacheKind = 'markdown' | 'pages';
 
@@ -187,13 +188,30 @@ function hashPath(hash: Hash, path: string, contentsOf: FileContents) {
   }
 }
 
-function computeFingerprint(paths: string[], contentsOf: FileContents): string {
+// The major version of Node.js: a patch release doesn't change the output.
+const nodeMajorVersion = () => process.versions.node.split('.')[0];
+
+function computeFingerprint(paths: string[], contentsOf: FileContents, packages: string[] = []): string {
   const hash = createHash('sha256');
-  hash.update(`${formatVersion}\0${process.version}\0`);
+  hash.update(`${formatVersion}\0${nodeMajorVersion()}\0`);
   for (const path of paths) {
     hashPath(hash, resolve(rootDir(), path), contentsOf);
   }
+  hash.update(`${packages.join('\n')}\0`);
   return hash.digest('hex');
+}
+
+const warnedMessages = new Set<string>();
+
+function warnOnce(message: string) {
+  if (!warnedMessages.has(message)) {
+    warnedMessages.add(message);
+    console.warn(message);
+  }
+}
+
+function unresolvedMessage(unresolved: string[], fallback: string): string {
+  return `⚠ render cache: unable to resolve ${unresolved.join(', ')}, ${fallback}`;
 }
 
 const fingerprints = new Map<string, string>();
@@ -212,6 +230,70 @@ export function fingerprint(paths: string[]): string {
   return result;
 }
 
+const codeFingerprints = new Map<string, string>();
+
+/**
+ * codeFingerprint hashes the modules reached from the entry by their relative imports, the extra paths (files or
+ * directories), both relative to the root of the website, the installed versions of the packages these modules import
+ * with their dependencies, and the major version of Node.js. It is computed once per process. When an import can't be
+ * resolved, it hashes `src` and `pnpm-lock.yaml` instead of the modules and the packages, with a warning.
+ */
+export function codeFingerprint(entry: string, extraPaths: string[]): string {
+  const entryFile = resolve(rootDir(), entry);
+  const extra = extraPaths.map((path) => resolve(rootDir(), path));
+  const id = [entryFile, ...extra].join('\0');
+  let result = codeFingerprints.get(id);
+  if (result === undefined) {
+    let files: string[] | undefined;
+    let packages: string[] = [];
+    let unresolved: string[];
+    try {
+      const graph = collectModuleGraph(entryFile);
+      const installed = installedPackages(graph.packages, entryFile);
+      files = graph.files;
+      packages = installed.packages;
+      unresolved = [...graph.unresolved, ...installed.unresolved];
+    } catch (error) {
+      unresolved = [String(error)];
+    }
+    if (unresolved.length === 0 && files) {
+      result = computeFingerprint([...files, ...extra], rawContents, packages);
+    } else {
+      warnOnce(
+        unresolvedMessage(
+          unresolved,
+          'src and pnpm-lock.yaml are hashed instead: the markdown will be rendered again after any change',
+        ),
+      );
+      result = computeFingerprint(['src', ...extra, 'pnpm-lock.yaml'], rawContents);
+    }
+    codeFingerprints.set(id, result);
+  }
+  return result;
+}
+
+const scriptFile = /\.[cm]?js$/;
+
+function scriptFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? scriptFiles(join(dir, entry.name)) : scriptFile.test(entry.name) ? [join(dir, entry.name)] : [],
+  );
+}
+
+/** packagesImportedBy lists the installed packages used by the scripts of the directory, with their dependencies. */
+function packagesImportedBy(dir: string): { packages: string[]; unresolved: string[] } {
+  const packages = new Set<string>();
+  const unresolved = new Set<string>();
+  for (const file of scriptFiles(dir)) {
+    // The relative imports point at the files of the directory, already hashed.
+    const specifiers = parseImports(readFileSync(file, 'utf8')).filter((s) => !s.startsWith('.') && !s.startsWith('/'));
+    const installed = installedPackages(specifiers, file);
+    installed.packages.forEach((name) => packages.add(name));
+    installed.unresolved.forEach((name) => unresolved.add(name));
+  }
+  return { packages: [...packages].toSorted(), unresolved: [...unresolved].toSorted() };
+}
+
 // React Router writes the list of the prerendered paths in the server build. It is only used to check that the
 // requested path is prerendered, which is always the case of the page being prerendered: it is left out of the
 // fingerprint of the server build, so that adding a page (a blog post, a page of the documentation) doesn't render all
@@ -221,14 +303,32 @@ const prerenderPathsDeclaration = /^var prerender = \[(?:\s*"(?:[^"\\\r\n]|\\.)*
 const serverBuildFingerprints = new Map<string, string>();
 
 /**
- * serverBuildFingerprint hashes the server build, without the list of the prerendered paths, and the dependencies. It
- * is computed once per process.
+ * serverBuildFingerprint hashes the server build, without the list of the prerendered paths, the packages its scripts import
+ * (installed versions, with their dependencies) and the major version of Node.js. It is computed once per process.
  */
 export function serverBuildFingerprint(serverBuildDir: string): string {
   let result = serverBuildFingerprints.get(serverBuildDir);
   if (result === undefined) {
     let found = false;
-    result = computeFingerprint([serverBuildDir, 'pnpm-lock.yaml'], (path, contents) => {
+    let packages: string[] = [];
+    let unresolved: string[];
+    try {
+      const imported = packagesImportedBy(resolve(rootDir(), serverBuildDir));
+      packages = imported.packages;
+      unresolved = imported.unresolved;
+    } catch (error) {
+      unresolved = [String(error)];
+    }
+    const resolved = unresolved.length === 0;
+    if (!resolved) {
+      warnOnce(
+        unresolvedMessage(
+          unresolved,
+          'pnpm-lock.yaml is hashed instead: a change of any dependency will render all the pages again',
+        ),
+      );
+    }
+    result = computeFingerprint(resolved ? [serverBuildDir] : [serverBuildDir, 'pnpm-lock.yaml'], (path, contents) => {
       if (!/\.[cm]?js$/.test(path)) {
         return contents;
       }
@@ -236,7 +336,7 @@ export function serverBuildFingerprint(serverBuildDir: string): string {
         found = true;
         return 'var prerender = [];';
       });
-    });
+    }, packages);
     if (!found) {
       console.warn(
         '⚠ render cache: the list of the prerendered paths was not found in the server build, adding a page will ' +
