@@ -11,11 +11,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { collectModuleGraph, parseImports } from './dependencies.server';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { collectModuleGraph, installedPackages, parseImports } from './dependencies.server';
 
 describe('parseImports', () => {
   it('lists the runtime imports', () => {
@@ -87,5 +87,66 @@ describe('collectModuleGraph', () => {
     root = mkdtempSync(join(tmpdir(), 'perses-website-graph-'));
     const entry = join(root, 'content/entry.ts');
     expect(collectModuleGraph(entry)).toEqual({ files: [], packages: [], unresolved: [entry] });
+  });
+});
+
+function writePackage(dir: string, manifest: Record<string, unknown>): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'package.json'),
+    JSON.stringify({ ...manifest, type: 'module', exports: { '.': './index.js', './sub': './sub.js' } })
+  );
+  writeFileSync(join(dir, 'index.js'), '');
+  writeFileSync(join(dir, 'sub.js'), '');
+}
+
+function link(target: string, path: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  symlinkSync(target, path, 'dir');
+}
+
+describe('installedPackages', () => {
+  let root = '';
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'perses-website-packages-'));
+    const store = join(root, 'node_modules/.pnpm');
+    writePackage(join(store, 'a@1.0.0/node_modules/a'), {
+      name: 'a',
+      version: '1.0.0',
+      dependencies: { b: '^2.0.0' },
+      optionalDependencies: { 'not-installed': '^1.0.0' },
+      peerDependencies: { react: '^19.0.0', typescript: '*' },
+      peerDependenciesMeta: { typescript: { optional: true } },
+    });
+    writePackage(join(store, 'b@2.0.0/node_modules/b'), { name: 'b', version: '2.0.0' });
+    link('../../b@2.0.0/node_modules/b', join(store, 'a@1.0.0/node_modules/b'));
+    writePackage(join(store, 'react@19.0.0/node_modules/react'), { name: 'react', version: '19.0.0' });
+    link('../../react@19.0.0/node_modules/react', join(store, 'a@1.0.0/node_modules/react'));
+    writePackage(join(root, 'node_modules/typescript'), { name: 'typescript', version: '7.0.0' });
+    writePackage(join(root, 'node_modules/c'), { name: 'c', version: '3.0.0' });
+    link('.pnpm/a@1.0.0/node_modules/a', join(root, 'node_modules/a'));
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'src/entry.ts'), '');
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('lists the imported packages and their dependencies', () => {
+    expect(installedPackages(['a', 'a/sub'], join(root, 'src/entry.ts'))).toEqual({
+      packages: ['a@1.0.0', 'b@2.0.0', 'react@19.0.0'],
+      unresolved: [],
+    });
+  });
+
+  it('reports the packages that are not installed', () => {
+    expect(installedPackages(['a', 'missing-pkg'], join(root, 'src/entry.ts')).unresolved).toEqual(['missing-pkg']);
+  });
+
+  it('changes when a dependency is upgraded', () => {
+    writePackage(join(root, 'node_modules/.pnpm/b@2.0.0/node_modules/b'), { name: 'b', version: '2.0.1' });
+    expect(installedPackages(['a'], join(root, 'src/entry.ts')).packages).toContain('b@2.0.1');
   });
 });

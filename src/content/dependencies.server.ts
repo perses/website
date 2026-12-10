@@ -12,9 +12,10 @@
 // limitations under the License.
 
 // Reads the imports of the modules, to know which files and which packages the code of a build step depends on.
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { isBuiltin } from 'node:module';
-import { dirname, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { findPackageJSON, isBuiltin } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 // - `import … from '…'` and `export … from '…'`, possibly on several lines, with or without spaces (bundles): `type`
 //   is set for the type-only statements,
@@ -87,4 +88,73 @@ export function collectModuleGraph(entry: string): ModuleGraph {
   visit(entry);
 
   return { files: [...files].toSorted(), packages: [...packages].toSorted(), unresolved };
+}
+
+export interface InstalledPackages {
+  /** `name@version` of the packages and of their dependencies, sorted, unique. */
+  packages: string[];
+  /** Specifiers that can't be resolved from the importer. */
+  unresolved: string[];
+}
+
+interface Manifest {
+  name?: string;
+  version?: string;
+  dependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+}
+
+/** Names of the dependencies that must be installed for the package to run (the optional peers are left out). */
+function dependencyNames(manifest: Manifest): string[] {
+  const peers = Object.keys(manifest.peerDependencies ?? {}).filter(
+    (name) => !manifest.peerDependenciesMeta?.[name]?.optional
+  );
+  return [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.optionalDependencies ?? {}), ...peers];
+}
+
+/** Looks for `node_modules/<name>/package.json` from the directory, then from its parents, like Node.js does. */
+function findDependency(name: string, from: string): string | undefined {
+  for (let dir = from; ; dir = dirname(dir)) {
+    const candidate = join(dir, 'node_modules', name, 'package.json');
+    if (isFile(candidate)) return realpathSync(candidate);
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+/**
+ * Resolves the bare specifiers from the importer (absolute path of a file) and follows the dependencies of the packages
+ * in node_modules. The lookup starts from the real directory of each package: pnpm installs the dependencies of a
+ * package next to it in its store, not next to the symlink in node_modules. The packages that are not installed are
+ * skipped, their code can't run.
+ */
+export function installedPackages(specifiers: string[], importer: string): InstalledPackages {
+  const packages = new Set<string>();
+  const unresolved: string[] = [];
+  const visited = new Set<string>();
+
+  const visit = (manifestPath: string): void => {
+    if (visited.has(manifestPath)) return;
+    visited.add(manifestPath);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Manifest;
+    if (manifest.name && manifest.version) packages.add(`${manifest.name}@${manifest.version}`);
+    for (const name of dependencyNames(manifest)) {
+      const dependency = findDependency(name, dirname(manifestPath));
+      if (dependency) visit(dependency);
+    }
+  };
+
+  for (const specifier of specifiers) {
+    let manifestPath: string | undefined;
+    try {
+      manifestPath = findPackageJSON(specifier, pathToFileURL(importer));
+    } catch {
+      manifestPath = undefined;
+    }
+    if (manifestPath) visit(realpathSync(manifestPath));
+    else unresolved.push(specifier);
+  }
+
+  return { packages: [...packages].toSorted(), unresolved };
 }
