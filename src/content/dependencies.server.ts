@@ -120,12 +120,23 @@ interface Manifest {
   peerDependenciesMeta?: Record<string, { optional?: boolean }>;
 }
 
+// The packages of type declarations (`@types/react`) contain no code: an upgrade can't change the output of the build.
+// They are installed as regular dependencies and as peers of packages with code, and are neither listed nor followed.
+const isTypeDeclarations = (name: string): boolean => name.startsWith('@types/');
+
 /** Names of the dependencies that must be installed for the package to run (the optional peers are left out). */
 function dependencyNames(manifest: Manifest): string[] {
+  // An installed optional peer is not followed either: pnpm links typescript and the type declarations as optional
+  // peers of packages with code. The optional peers loaded at runtime today (react-dom, @emotion/react...) are covered
+  // anyway: imported directly by the code, or bundled in the server build.
   const peers = Object.keys(manifest.peerDependencies ?? {}).filter(
     (name) => !manifest.peerDependenciesMeta?.[name]?.optional
   );
-  return [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.optionalDependencies ?? {}), ...peers];
+  return [
+    ...Object.keys(manifest.dependencies ?? {}),
+    ...Object.keys(manifest.optionalDependencies ?? {}),
+    ...peers,
+  ].filter((name) => !isTypeDeclarations(name));
 }
 
 /** Looks for `node_modules/<name>/package.json` from the directory, then from its parents, like Node.js does. */
@@ -140,8 +151,8 @@ function findDependency(name: string, from: string): string | undefined {
 /**
  * Resolves the bare specifiers from the importer (absolute path of a file) and follows the dependencies of the packages
  * in node_modules. The lookup starts from the real directory of each package: pnpm installs the dependencies of a
- * package next to it in its store, not next to the symlink in node_modules. The packages that are not installed are
- * skipped, their code can't run.
+ * package next to it in its store, not next to the symlink in node_modules. The dependencies that are not installed are
+ * skipped, their code can't run. The packages of type declarations are left out.
  */
 export function installedPackages(specifiers: string[], importer: string): InstalledPackages {
   const packages = new Set<string>();
@@ -159,7 +170,7 @@ export function installedPackages(specifiers: string[], importer: string): Insta
     }
   };
 
-  for (const specifier of specifiers) {
+  for (const specifier of specifiers.filter((s) => !isTypeDeclarations(s))) {
     let manifestPath: string | undefined;
     try {
       manifestPath = findPackageJSON(specifier, pathToFileURL(importer));

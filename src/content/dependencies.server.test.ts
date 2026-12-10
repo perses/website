@@ -173,6 +173,24 @@ describe('installedPackages', () => {
     expect(installedPackages(['a', 'missing-pkg'], join(root, 'src/entry.ts')).unresolved).toEqual(['missing-pkg']);
   });
 
+  it('leaves out the type declarations', () => {
+    writePackage(join(root, 'node_modules/.pnpm/a@1.0.0/node_modules/a'), {
+      name: 'a',
+      version: '1.0.0',
+      dependencies: { b: '^2.0.0', '@types/a': '^1.0.0' },
+    });
+    // Not followed: the dependencies of a declaration package are not listed either.
+    writePackage(join(root, 'node_modules/@types/a'), {
+      name: '@types/a',
+      version: '1.0.0',
+      dependencies: { c: '^3.0.0' },
+    });
+    expect(installedPackages(['a', '@types/a'], join(root, 'src/entry.ts'))).toEqual({
+      packages: ['a@1.0.0', 'b@2.0.0'],
+      unresolved: [],
+    });
+  });
+
   it('changes when a dependency is upgraded', () => {
     writePackage(join(root, 'node_modules/.pnpm/b@2.0.0/node_modules/b'), { name: 'b', version: '2.0.1' });
     expect(installedPackages(['a'], join(root, 'src/entry.ts')).packages).toContain('b@2.0.1');
