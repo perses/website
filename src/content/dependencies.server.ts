@@ -17,30 +17,33 @@ import { findPackageJSON, isBuiltin } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// - `import … from '…'` and `export … from '…'`, possibly on several lines, with or without spaces (bundles): `type`
-//   is set for the type-only statements,
-// - `import '…'`,
-// - `import('…')` with a string literal.
+// The runtime import syntaxes, with a string literal as specifier:
+// - static imports and re-exports with a from clause, possibly on several lines, with or without spaces (bundles): the
+//   `type` group is set for the type-only statements,
+// - side-effect imports (the keyword followed by the string only),
+// - dynamic imports,
+// - calls of require, or of the `__require` helper of the bundles (CommonJS interop).
 const importPattern = new RegExp(
   [
     String.raw`\b(?:import|export)\s*(?<type>type\s+(?!from\b))?[\w$\s,*{}]*?\bfrom\s*(?<q1>['"])(?<from>[^'"\n]+)\k<q1>`,
     String.raw`\bimport\s*(?<q2>['"])(?<bare>[^'"\n]+)\k<q2>`,
     String.raw`\bimport\s*\(\s*(?<q3>['"])(?<dynamic>[^'"\n]+)\k<q3>\s*\)`,
+    String.raw`\b(?:__)?require\s*\(\s*(?<q4>['"])(?<required>[^'"\n]+)\k<q4>\s*\)`,
   ].join('|'),
   'g'
 );
 
 /**
  * Lists the runtime import specifiers of the code (relative and bare), unique, in order of appearance. It excludes the
- * type-only imports and exports and the Node.js builtins (`node:fs`, `path`). The code is not tokenized: an import
- * written in a comment or in a string is listed too.
+ * type-only imports and exports and the Node.js builtins (`node:fs`, `path`), and includes the calls of require with a
+ * string literal. The code is not tokenized: an import written in a comment or in a string is listed too.
  */
 export function parseImports(code: string): string[] {
   const specifiers = new Set<string>();
   for (const match of code.matchAll(importPattern)) {
-    const { type, from, bare, dynamic } = match.groups ?? {};
+    const { type, from, bare, dynamic, required } = match.groups ?? {};
     if (type) continue;
-    const specifier = from ?? bare ?? dynamic;
+    const specifier = from ?? bare ?? dynamic ?? required;
     if (specifier && !isBuiltin(specifier)) specifiers.add(specifier);
   }
   return [...specifiers];

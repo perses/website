@@ -13,7 +13,7 @@
 
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { collectModuleGraph, installedPackages, parseImports } from './dependencies.server';
 
@@ -33,6 +33,9 @@ describe('parseImports', () => {
       "import { readFileSync } from 'node:fs';",
       "import path from 'path';",
       "import { again } from 'pkg-a';",
+      'const r = __require("pkg-cjs");',
+      "const q = require('pkg-req');",
+      "const n = require('node:os');",
     ].join('\n');
     expect(parseImports(code)).toEqual([
       'pkg-a',
@@ -43,7 +46,18 @@ describe('parseImports', () => {
       '../other.ts',
       'pkg-lazy',
       'pkg-min',
+      'pkg-cjs',
+      'pkg-req',
     ]);
+  });
+});
+
+describe('the modules of the documentation pipeline', () => {
+  it('resolve all their imports', () => {
+    const entry = resolve('src/content/docs.server.ts');
+    const graph = collectModuleGraph(entry);
+    expect(graph.unresolved).toEqual([]);
+    expect(installedPackages(graph.packages, entry).unresolved).toEqual([]);
   });
 });
 
