@@ -9,7 +9,7 @@ authors:
 
 # Release Perses MCP Server v0.4.0
 
-Perses MCP Server v0.4.0 is out, and it is our most exciting release so far. The server now supports
+Perses MCP Server v0.4.0 is out. The server now supports
 [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview): when you ask an agent about your metrics, it can
 show you real Perses panels right in the chat. You can hover them, zoom in, change the time range and refresh them,
 like on a Perses dashboard.
