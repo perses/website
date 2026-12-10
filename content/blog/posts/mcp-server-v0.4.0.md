@@ -84,6 +84,10 @@ v0.4.0 also adds three read-only tools for Loki datasources, in the new `loki` r
 Like the Prometheus tools, they go through the Perses datasource proxy. See the
 [Loki tools](/docs/mcp-server/v0.4/tools/#loki) for the details.
 
+> [!IMPORTANT]
+> If you restrict the tools with [`resources`](/docs/mcp-server/v0.4/configuration/#resources), add `loki` to your
+> configuration to use the Loki tools.
+
 For the complete list of changes, check the
 [release notes](https://github.com/perses/mcp-server/releases/tag/v0.4.0). If you have feedback, please open an issue
 in the [Perses MCP Server repository](https://github.com/perses/mcp-server/issues).
