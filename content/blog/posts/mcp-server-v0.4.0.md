@@ -38,12 +38,14 @@ all of them.
 
 The new tool `perses_render_panels` shows the result of Prometheus queries as Perses panels: time series, bar charts,
 stats, gauges, tables and more. It works with any Prometheus-compatible datasource, such as Thanos or VictoriaMetrics.
+The agent also gets statistics of each series (minimum, maximum, average, last value), so in the clients that don't
+support MCP Apps, it can still answer with the same data, without the panels.
 
-The panels are built with the panel plugins of Perses, and they load their data through the Perses datasource proxy.
-The view doesn't connect to Prometheus itself, and your datasource credentials stay in Perses.
+The panels are built with the panel plugins of Perses, and they load their data through the MCP server and the Perses
+datasource proxy. The view doesn't connect to Prometheus itself, and your datasource credentials stay in Perses.
 
-When you change the time range, only the panels query the data again: the agent isn't involved. The view then tells
-the agent the new time range, so you can keep asking about what you see.
+When you change the time range, only the panels query the data again: the agent isn't involved. In the clients that
+support it, the view then tells the agent the new time range, so you can keep asking about what you see.
 
 In this release, the panels show Prometheus metrics. The view isn't tied to Prometheus: it uses the same panel plugins
 as Perses, so we plan to add panels for other data, such as logs and traces, in the next releases. Follow
@@ -61,10 +63,11 @@ panels then work in your agent like in the clients above.
 
 ## Try it
 
-1. [Install](/docs/mcp-server/v0.4/installation/) Perses MCP Server v0.4.0.
+1. [Install](/docs/mcp-server/v0.4/installation/) Perses MCP Server v0.4.0. The released binaries and images include
+   the panels; to build the server from the sources, install `npm` first.
 2. [Add it to your MCP client](/docs/mcp-server/v0.4/clients/).
-3. Ask a question about your metrics, and ask for a Perses chart, for example: "which pods in my cluster use the
-   most cpu and memory? show me perses charts". Without "perses", some agents draw their own chart instead.
+3. Ask a question about your metrics, and ask for a Perses chart, for example: "Which pods in my cluster use the
+   most CPU and memory? Show me Perses charts." Without "Perses", some agents draw their own chart instead.
 
 The [MCP Apps guide](/docs/mcp-server/v0.4/mcp-apps/) describes the supported panels and how to troubleshoot them.
 
