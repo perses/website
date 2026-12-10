@@ -107,6 +107,13 @@ export function collectModuleGraph(entry: string): ModuleGraph {
 export interface InstalledPackages {
   /** `name@version` of the packages and of their dependencies, sorted, unique. */
   packages: string[];
+  /**
+   * How the specifiers and the dependencies resolve, as `<specifier or package> > <package>`, sorted, unique. A package
+   * is `name@version`, followed in parentheses by the packages its peers resolve to when it has some: two versions of a
+   * package can be installed together, and so can two instances of a version installed with other peers. The list of
+   * the packages alone doesn't change when an importer switches from one of them to the other.
+   */
+  resolutions: string[];
   /** Specifiers that can't be resolved from the importer. */
   unresolved: string[];
 }
@@ -124,19 +131,23 @@ interface Manifest {
 // They are installed as regular dependencies and as peers of packages with code, and are neither listed nor followed.
 const isTypeDeclarations = (name: string): boolean => name.startsWith('@types/');
 
-/** Names of the dependencies that must be installed for the package to run (the optional peers are left out). */
-function dependencyNames(manifest: Manifest): string[] {
+/** Names of the peers that must be installed for the package to run (the optional peers are left out). */
+function peerNames(manifest: Manifest): string[] {
   // An installed optional peer is not followed either: pnpm links typescript and the type declarations as optional
   // peers of packages with code. The optional peers loaded at runtime today (react-dom, @emotion/react...) are covered
   // anyway: imported directly by the code, or bundled in the server build.
-  const peers = Object.keys(manifest.peerDependencies ?? {}).filter(
-    (name) => !manifest.peerDependenciesMeta?.[name]?.optional
+  return Object.keys(manifest.peerDependencies ?? {}).filter(
+    (name) => !manifest.peerDependenciesMeta?.[name]?.optional && !isTypeDeclarations(name)
   );
+}
+
+/** Names of the dependencies that must be installed for the package to run. */
+function dependencyNames(manifest: Manifest): string[] {
   return [
-    ...Object.keys(manifest.dependencies ?? {}),
-    ...Object.keys(manifest.optionalDependencies ?? {}),
-    ...peers,
-  ].filter((name) => !isTypeDeclarations(name));
+    ...Object.keys(manifest.dependencies ?? {}).filter((name) => !isTypeDeclarations(name)),
+    ...Object.keys(manifest.optionalDependencies ?? {}).filter((name) => !isTypeDeclarations(name)),
+    ...peerNames(manifest),
+  ];
 }
 
 /** Looks for `node_modules/<name>/package.json` from the directory, then from its parents, like Node.js does. */
@@ -156,17 +167,52 @@ function findDependency(name: string, from: string): string | undefined {
  */
 export function installedPackages(specifiers: string[], importer: string): InstalledPackages {
   const packages = new Set<string>();
+  const resolutions = new Set<string>();
   const unresolved: string[] = [];
+  const manifests = new Map<string, Manifest>();
+  const labels = new Map<string, string>();
   const visited = new Set<string>();
+
+  const manifestAt = (manifestPath: string): Manifest => {
+    let manifest = manifests.get(manifestPath);
+    if (manifest === undefined) {
+      manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Manifest;
+      manifests.set(manifestPath, manifest);
+    }
+    return manifest;
+  };
+
+  // The label of a package instance: `name@version`, with the labels of its peers. A package without name or version
+  // is labeled by its location, so it is never confused with another one.
+  const labelOf = (manifestPath: string, labeling = new Set<string>()): string => {
+    const known = labels.get(manifestPath);
+    if (known !== undefined) return known;
+    const manifest = manifestAt(manifestPath);
+    const base = manifest.name && manifest.version ? `${manifest.name}@${manifest.version}` : manifestPath;
+    if (labeling.has(manifestPath)) return base;
+    labeling.add(manifestPath);
+    const peers = peerNames(manifest)
+      .map((name) => findDependency(name, dirname(manifestPath)))
+      .filter((peer): peer is string => peer !== undefined)
+      .map((peer) => labelOf(peer, labeling))
+      .toSorted();
+    labeling.delete(manifestPath);
+    const label = peers.length > 0 ? `${base}(${peers.join(',')})` : base;
+    labels.set(manifestPath, label);
+    return label;
+  };
 
   const visit = (manifestPath: string): void => {
     if (visited.has(manifestPath)) return;
     visited.add(manifestPath);
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Manifest;
+    const manifest = manifestAt(manifestPath);
     if (manifest.name && manifest.version) packages.add(`${manifest.name}@${manifest.version}`);
     for (const name of dependencyNames(manifest)) {
       const dependency = findDependency(name, dirname(manifestPath));
-      if (dependency) visit(dependency);
+      if (dependency) {
+        resolutions.add(`${labelOf(manifestPath)} > ${labelOf(dependency)}`);
+        visit(dependency);
+      }
     }
   };
 
@@ -177,9 +223,12 @@ export function installedPackages(specifiers: string[], importer: string): Insta
     } catch {
       manifestPath = undefined;
     }
-    if (manifestPath) visit(realpathSync(manifestPath));
-    else unresolved.push(specifier);
+    if (manifestPath) {
+      const real = realpathSync(manifestPath);
+      resolutions.add(`${specifier} > ${labelOf(real)}`);
+      visit(real);
+    } else unresolved.push(specifier);
   }
 
-  return { packages: [...packages].toSorted(), unresolved };
+  return { packages: [...packages].toSorted(), resolutions: [...resolutions].toSorted(), unresolved };
 }

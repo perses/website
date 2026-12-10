@@ -131,6 +131,10 @@ function lockfileWithPatch(hash: string, other = ''): string {
   ].join('\n');
 }
 
+function manifest(name: string, version: string, dependencies: Record<string, string> = {}): string {
+  return JSON.stringify({ name, version, type: 'module', exports: './index.js', dependencies });
+}
+
 describe('codeFingerprint', () => {
   const roots: string[] = [];
 
@@ -170,6 +174,19 @@ describe('codeFingerprint', () => {
     return codeFingerprint('src/content/docs.server.ts', ['website.yaml']);
   };
 
+  // The entry imports pkg-md and pkg-other, which each use their own copy of pkg-x, at the given versions.
+  const withCopies = (md: string, other: string) =>
+    fp(
+      {
+        'src/content/docs.server.ts': "import p from 'pkg-md';\nimport o from 'pkg-other';",
+        'node_modules/pkg-md/package.json': manifest('pkg-md', '1.0.0', { 'pkg-x': '*' }),
+        'node_modules/pkg-md/node_modules/pkg-x/package.json': manifest('pkg-x', md),
+        'node_modules/pkg-other/package.json': manifest('pkg-other', '1.0.0', { 'pkg-x': '*' }),
+        'node_modules/pkg-other/node_modules/pkg-x/package.json': manifest('pkg-x', other),
+      },
+      { 'pkg-other': '1.0.0' },
+    );
+
   it('ignores the code and the packages the entry does not import', () => {
     const reference = fp();
     expect(fp({ 'src/content/blog.server.ts': "import f from 'pkg-blog';\nexport const g = 2;" })).toBe(reference);
@@ -182,6 +199,11 @@ describe('codeFingerprint', () => {
     expect(fp({ 'src/content/markdown.ts': 'export const r = 2;' })).not.toBe(reference);
     expect(fp({ 'website.yaml': 'docs: { sources: [] }' })).not.toBe(reference);
     expect(fp({}, { 'pkg-md': '1.0.1' })).not.toBe(reference);
+  });
+
+  it('changes when a dependency resolves to another installed version', () => {
+    // pkg-x 1.0.0 and 2.0.0 are installed in both cases.
+    expect(withCopies('1.0.0', '2.0.0')).not.toBe(withCopies('2.0.0', '1.0.0'));
   });
 
   it('changes with the patches of the dependencies', () => {

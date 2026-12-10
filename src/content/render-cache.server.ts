@@ -195,9 +195,9 @@ function hashPath(hash: Hash, path: string, contentsOf: FileContents) {
 // The major version of Node.js: a patch release doesn't change the output.
 const nodeMajorVersion = () => process.versions.node.split('.')[0];
 
-/** The installed packages used by a build step, and the patches of the dependencies. */
+/** How the packages used by a build step resolve (see `InstalledPackages.resolutions`), and the patches. */
 interface Dependencies {
-  packages: string[];
+  resolutions: string[];
   patches: string;
 }
 
@@ -207,7 +207,7 @@ function computeFingerprint(paths: string[], contentsOf: FileContents, dependenc
   for (const path of paths) {
     hashPath(hash, resolve(rootDir(), path), contentsOf);
   }
-  hash.update(`${dependencies?.packages.join('\n') ?? ''}\0${dependencies?.patches ?? ''}\0`);
+  hash.update(`${dependencies?.resolutions.join('\n') ?? ''}\0${dependencies?.patches ?? ''}\0`);
   return hash.digest('hex');
 }
 
@@ -287,7 +287,7 @@ export function codeFingerprint(entry: string, extraPaths: string[]): string {
       const graph = collectModuleGraph(entryFile);
       const installed = installedPackages(graph.packages, entryFile);
       files = graph.files;
-      dependencies = { packages: installed.packages, patches: patchedDependencies() };
+      dependencies = { resolutions: installed.resolutions, patches: patchedDependencies() };
       fallbackReason = unresolvedReason([...graph.unresolved, ...installed.unresolved]);
     } catch (error) {
       fallbackReason = listingErrorReason(error);
@@ -314,18 +314,18 @@ function scriptFiles(dir: string): string[] {
   );
 }
 
-/** packagesImportedBy lists the installed packages used by the scripts of the directory, with their dependencies. */
-function packagesImportedBy(dir: string): { packages: string[]; unresolved: string[] } {
-  const packages = new Set<string>();
+/** packagesImportedBy lists how the packages imported by the scripts of a directory resolve, dependencies included. */
+function packagesImportedBy(dir: string): { resolutions: string[]; unresolved: string[] } {
+  const resolutions = new Set<string>();
   const unresolved = new Set<string>();
   for (const file of scriptFiles(dir)) {
     // The relative imports point at the files of the directory, already hashed.
     const specifiers = parseImports(readFileSync(file, 'utf8')).filter((s) => !s.startsWith('.') && !s.startsWith('/'));
     const installed = installedPackages(specifiers, file);
-    installed.packages.forEach((name) => packages.add(name));
+    installed.resolutions.forEach((resolution) => resolutions.add(resolution));
     installed.unresolved.forEach((name) => unresolved.add(name));
   }
-  return { packages: [...packages].toSorted(), unresolved: [...unresolved].toSorted() };
+  return { resolutions: [...resolutions].toSorted(), unresolved: [...unresolved].toSorted() };
 }
 
 // React Router writes the list of the prerendered paths in the server build. It is only used to check that the
@@ -350,7 +350,7 @@ export function serverBuildFingerprint(serverBuildDir: string): string {
     let fallbackReason: string | undefined;
     try {
       const imported = packagesImportedBy(resolve(rootDir(), serverBuildDir));
-      dependencies = { packages: imported.packages, patches: patchedDependencies() };
+      dependencies = { resolutions: imported.resolutions, patches: patchedDependencies() };
       fallbackReason = unresolvedReason(imported.unresolved);
     } catch (error) {
       fallbackReason = listingErrorReason(error);

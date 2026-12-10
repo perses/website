@@ -165,6 +165,12 @@ describe('installedPackages', () => {
   it('lists the imported packages and their dependencies', () => {
     expect(installedPackages(['a', 'a/sub'], join(root, 'src/entry.ts'))).toEqual({
       packages: ['a@1.0.0', 'b@2.0.0', 'react@19.0.0'],
+      resolutions: [
+        'a > a@1.0.0(react@19.0.0)',
+        'a/sub > a@1.0.0(react@19.0.0)',
+        'a@1.0.0(react@19.0.0) > b@2.0.0',
+        'a@1.0.0(react@19.0.0) > react@19.0.0',
+      ],
       unresolved: [],
     });
   });
@@ -185,7 +191,7 @@ describe('installedPackages', () => {
       version: '1.0.0',
       dependencies: { c: '^3.0.0' },
     });
-    expect(installedPackages(['a', '@types/a'], join(root, 'src/entry.ts'))).toEqual({
+    expect(installedPackages(['a', '@types/a'], join(root, 'src/entry.ts'))).toMatchObject({
       packages: ['a@1.0.0', 'b@2.0.0'],
       unresolved: [],
     });
@@ -194,5 +200,50 @@ describe('installedPackages', () => {
   it('changes when a dependency is upgraded', () => {
     writePackage(join(root, 'node_modules/.pnpm/b@2.0.0/node_modules/b'), { name: 'b', version: '2.0.1' });
     expect(installedPackages(['a'], join(root, 'src/entry.ts')).packages).toContain('b@2.0.1');
+  });
+
+  it('tells apart a dependency resolved to another installed version', () => {
+    // a uses b@2.0.0 and d uses b@3.0.0, then the other way around: the same versions are installed.
+    const store = join(root, 'node_modules/.pnpm');
+    writePackage(join(store, 'b@3.0.0/node_modules/b'), { name: 'b', version: '3.0.0' });
+    writePackage(join(store, 'd@1.0.0/node_modules/d'), { name: 'd', version: '1.0.0', dependencies: { b: '*' } });
+    link('../../b@3.0.0/node_modules/b', join(store, 'd@1.0.0/node_modules/b'));
+    link('.pnpm/d@1.0.0/node_modules/d', join(root, 'node_modules/d'));
+    const before = installedPackages(['a', 'd'], join(root, 'src/entry.ts'));
+
+    rmSync(join(store, 'a@1.0.0/node_modules/b'));
+    link('../../b@3.0.0/node_modules/b', join(store, 'a@1.0.0/node_modules/b'));
+    rmSync(join(store, 'd@1.0.0/node_modules/b'));
+    link('../../b@2.0.0/node_modules/b', join(store, 'd@1.0.0/node_modules/b'));
+    const after = installedPackages(['a', 'd'], join(root, 'src/entry.ts'));
+
+    expect(after.packages).toEqual(before.packages);
+    expect(after.resolutions).not.toEqual(before.resolutions);
+  });
+
+  it('tells apart the instances of a package installed with other peers', () => {
+    // Two instances of p@1.0.0, with react 19.0.0 and 19.1.0: the code uses one and e the other, then the reverse.
+    const store = join(root, 'node_modules/.pnpm');
+    writePackage(join(store, 'react@19.1.0/node_modules/react'), { name: 'react', version: '19.1.0' });
+    for (const react of ['19.0.0', '19.1.0']) {
+      const instance = join(store, `p@1.0.0_react@${react}`);
+      writePackage(join(instance, 'node_modules/p'), { name: 'p', version: '1.0.0', peerDependencies: { react: '*' } });
+      link(`../../react@${react}/node_modules/react`, join(instance, 'node_modules/react'));
+    }
+    writePackage(join(store, 'e@1.0.0/node_modules/e'), { name: 'e', version: '1.0.0', dependencies: { p: '*' } });
+    link('.pnpm/e@1.0.0/node_modules/e', join(root, 'node_modules/e'));
+    const use = (code: string, e: string) => {
+      rmSync(join(root, 'node_modules/p'), { force: true });
+      link(`.pnpm/p@1.0.0_react@${code}/node_modules/p`, join(root, 'node_modules/p'));
+      rmSync(join(store, 'e@1.0.0/node_modules/p'), { force: true });
+      link(`../../p@1.0.0_react@${e}/node_modules/p`, join(store, 'e@1.0.0/node_modules/p'));
+      return installedPackages(['p', 'e'], join(root, 'src/entry.ts'));
+    };
+    const before = use('19.0.0', '19.1.0');
+    const after = use('19.1.0', '19.0.0');
+
+    expect(after.packages).toEqual(before.packages);
+    expect(before.resolutions).toContain('p > p@1.0.0(react@19.0.0)');
+    expect(after.resolutions).toContain('p > p@1.0.0(react@19.1.0)');
   });
 });
