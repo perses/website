@@ -22,21 +22,22 @@ import { pathToFileURL } from 'node:url';
 //   `type` group is set for the type-only statements,
 // - side-effect imports (the keyword followed by the string only),
 // - dynamic imports,
-// - calls of require, or of the `__require` helper of the bundles (CommonJS interop).
+// - calls of the `__require` helper of the bundles (CommonJS interop), not the plain calls of require, which are
+//   mostly found in the comments of the bundled packages.
 const importPattern = new RegExp(
   [
     String.raw`\b(?:import|export)\s*(?<type>type\s+(?!from\b))?[\w$\s,*{}]*?\bfrom\s*(?<q1>['"])(?<from>[^'"\n]+)\k<q1>`,
     String.raw`\bimport\s*(?<q2>['"])(?<bare>[^'"\n]+)\k<q2>`,
     String.raw`\bimport\s*\(\s*(?<q3>['"])(?<dynamic>[^'"\n]+)\k<q3>\s*\)`,
-    String.raw`\b(?:__)?require\s*\(\s*(?<q4>['"])(?<required>[^'"\n]+)\k<q4>\s*\)`,
+    String.raw`\b__require\s*\(\s*(?<q4>['"])(?<required>[^'"\n]+)\k<q4>\s*\)`,
   ].join('|'),
   'g'
 );
 
 /**
  * Lists the runtime import specifiers of the code (relative and bare), unique, in order of appearance. It excludes the
- * type-only imports and exports and the Node.js builtins (`node:fs`, `path`), and includes the calls of require with a
- * string literal. The code is not tokenized: an import written in a comment or in a string is listed too.
+ * type-only imports and exports and the Node.js builtins (`node:fs`, `path`), and includes the calls of the `__require`
+ * helper of the bundles with a string literal. The code is not tokenized: an import written in a comment or in a string is listed too.
  */
 export function parseImports(code: string): string[] {
   const specifiers = new Set<string>();

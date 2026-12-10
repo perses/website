@@ -34,7 +34,7 @@ describe('parseImports', () => {
       "import path from 'path';",
       "import { again } from 'pkg-a';",
       'const r = __require("pkg-cjs");',
-      "const q = require('pkg-req');",
+      " * var Props = require('ReactPropTypes');",
       "const n = require('node:os');",
     ].join('\n');
     expect(parseImports(code)).toEqual([
@@ -47,7 +47,6 @@ describe('parseImports', () => {
       'pkg-lazy',
       'pkg-min',
       'pkg-cjs',
-      'pkg-req',
     ]);
   });
 });
