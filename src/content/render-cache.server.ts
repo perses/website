@@ -15,14 +15,16 @@
 // `.cache/render/`:
 // - `markdown/`: the rendered markdown of the documentation pages, keyed by the content of the page, everything used to
 //   resolve its links, the modules imported by the documentation module, the installed versions of the packages they
-//   import and `website.yaml`,
+//   import, `website.yaml` and `vite.config.ts`,
 // - `pages/`: the prerendered HTML pages, keyed by the server build (with the installed versions of the packages it
 //   imports), the URL and the data of the loaders.
+// Both keys include the patches of the dependencies (`pnpm patch`), which change their code but not their version.
 // An entry is a pure function of its key, so it is reused as is: only the pages whose content, data or code changed are
 // rendered again. At the end of the build, the entries that were not used are removed.
 import { createHash, type Hash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
+import { parseAllDocuments } from 'yaml';
 import { cacheDir, rootDir } from './config.server.ts';
 import { collectModuleGraph, installedPackages, parseImports } from './dependencies.server.ts';
 
@@ -193,14 +195,57 @@ function hashPath(hash: Hash, path: string, contentsOf: FileContents) {
 // The major version of Node.js: a patch release doesn't change the output.
 const nodeMajorVersion = () => process.versions.node.split('.')[0];
 
-function computeFingerprint(paths: string[], contentsOf: FileContents, packages: string[] = []): string {
+/** The installed packages used by a build step, and the patches of the dependencies. */
+interface Dependencies {
+  packages: string[];
+  patches: string;
+}
+
+function computeFingerprint(paths: string[], contentsOf: FileContents, dependencies?: Dependencies): string {
   const hash = createHash('sha256');
   hash.update(`${formatVersion}\0${nodeMajorVersion()}\0`);
   for (const path of paths) {
     hashPath(hash, resolve(rootDir(), path), contentsOf);
   }
-  hash.update(`${packages.join('\n')}\0`);
+  hash.update(`${dependencies?.packages.join('\n') ?? ''}\0${dependencies?.patches ?? ''}\0`);
   return hash.digest('hex');
+}
+
+const patchesByLockfile = new Map<string, string>();
+
+/**
+ * patchedDependencies returns the `patchedDependencies` section of `pnpm-lock.yaml`, serialized, or an empty string
+ * when there is none or no lockfile: a patch changes the code of a package but not its version. pnpm writes several
+ * YAML documents in the lockfile, the section is looked for in each of them. It throws when the lockfile is invalid. It
+ * is computed once per process.
+ */
+function patchedDependencies(): string {
+  const lockfile = join(rootDir(), 'pnpm-lock.yaml');
+  let result = patchesByLockfile.get(lockfile);
+  if (result === undefined) {
+    let contents = '';
+    try {
+      contents = readFileSync(lockfile, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error;
+      }
+    }
+    const sections: unknown[] = [];
+    for (const document of parseAllDocuments(contents)) {
+      const [error] = document.errors;
+      if (error) {
+        throw new Error(`invalid ${lockfile}: ${error.message}`);
+      }
+      const section = document.get('patchedDependencies');
+      if (section !== undefined) {
+        sections.push(section);
+      }
+    }
+    result = sections.length > 0 ? JSON.stringify(sections) : '';
+    patchesByLockfile.set(lockfile, result);
+  }
+  return result;
 }
 
 const warnedMessages = new Set<string>();
@@ -212,17 +257,22 @@ function warnOnce(message: string) {
   }
 }
 
-function unresolvedMessage(unresolved: string[], fallback: string): string {
-  return `⚠ render cache: unable to resolve ${unresolved.join(', ')}, ${fallback}`;
-}
+// The reasons of a fallback to broader inputs: specifiers that can't be resolved, or an error while listing the
+// dependencies (unreadable package.json, invalid lockfile...).
+const unresolvedReason = (unresolved: string[]): string | undefined =>
+  unresolved.length > 0 ? `unable to resolve ${unresolved.join(', ')}` : undefined;
+
+const listingErrorReason = (error: unknown): string =>
+  `unable to list the dependencies (${error instanceof Error ? error.message : String(error)})`;
 
 const codeFingerprints = new Map<string, string>();
 
 /**
  * codeFingerprint hashes the modules reached from the entry by their relative imports, the extra paths (files or
  * directories), both relative to the root of the website, the installed versions of the packages these modules import
- * with their dependencies, and the major version of Node.js. It is computed once per process. When an import can't be
- * resolved, it hashes `src` and `pnpm-lock.yaml` instead of the modules and the packages, with a warning.
+ * with their dependencies, the patches of the dependencies and the major version of Node.js. It is computed once per
+ * process. When an import can't be resolved or the dependencies can't be listed, it hashes `src` and `pnpm-lock.yaml`
+ * instead of the modules and the packages, with a warning.
  */
 export function codeFingerprint(entry: string, extraPaths: string[]): string {
   const entryFile = resolve(rootDir(), entry);
@@ -230,26 +280,24 @@ export function codeFingerprint(entry: string, extraPaths: string[]): string {
   const id = [entryFile, ...extra].join('\0');
   let result = codeFingerprints.get(id);
   if (result === undefined) {
-    let files: string[] | undefined;
-    let packages: string[] = [];
-    let unresolved: string[];
+    let files: string[] = [];
+    let dependencies: Dependencies | undefined;
+    let fallbackReason: string | undefined;
     try {
       const graph = collectModuleGraph(entryFile);
       const installed = installedPackages(graph.packages, entryFile);
       files = graph.files;
-      packages = installed.packages;
-      unresolved = [...graph.unresolved, ...installed.unresolved];
+      dependencies = { packages: installed.packages, patches: patchedDependencies() };
+      fallbackReason = unresolvedReason([...graph.unresolved, ...installed.unresolved]);
     } catch (error) {
-      unresolved = [String(error)];
+      fallbackReason = listingErrorReason(error);
     }
-    if (unresolved.length === 0 && files) {
-      result = computeFingerprint([...files, ...extra], rawContents, packages);
+    if (fallbackReason === undefined) {
+      result = computeFingerprint([...files, ...extra], rawContents, dependencies);
     } else {
       warnOnce(
-        unresolvedMessage(
-          unresolved,
-          'src and pnpm-lock.yaml are hashed instead: the markdown will be rendered again after any change',
-        ),
+        `⚠ render cache: ${fallbackReason}, src and pnpm-lock.yaml are hashed instead: the markdown will be ` +
+          'rendered again after any change',
       );
       result = computeFingerprint(['src', ...extra, 'pnpm-lock.yaml'], rawContents);
     }
@@ -289,40 +337,40 @@ const prerenderPathsDeclaration = /^var prerender = \[(?:\s*"(?:[^"\\\r\n]|\\.)*
 const serverBuildFingerprints = new Map<string, string>();
 
 /**
- * serverBuildFingerprint hashes the server build, without the list of the prerendered paths, the packages its scripts import
- * (installed versions, with their dependencies) and the major version of Node.js. It is computed once per process.
+ * serverBuildFingerprint hashes the server build, without the list of the prerendered paths, together with the
+ * installed versions of the packages its scripts import (with their dependencies), the patches of the dependencies and
+ * the major version of Node.js. It is computed once per process. When a package can't be resolved or the dependencies
+ * can't be listed, it hashes `pnpm-lock.yaml` instead of the packages, with a warning.
  */
 export function serverBuildFingerprint(serverBuildDir: string): string {
   let result = serverBuildFingerprints.get(serverBuildDir);
   if (result === undefined) {
     let found = false;
-    let packages: string[] = [];
-    let unresolved: string[];
+    let dependencies: Dependencies | undefined;
+    let fallbackReason: string | undefined;
     try {
       const imported = packagesImportedBy(resolve(rootDir(), serverBuildDir));
-      packages = imported.packages;
-      unresolved = imported.unresolved;
+      dependencies = { packages: imported.packages, patches: patchedDependencies() };
+      fallbackReason = unresolvedReason(imported.unresolved);
     } catch (error) {
-      unresolved = [String(error)];
+      fallbackReason = listingErrorReason(error);
     }
-    const resolved = unresolved.length === 0;
+    const resolved = fallbackReason === undefined;
     if (!resolved) {
       warnOnce(
-        unresolvedMessage(
-          unresolved,
-          'pnpm-lock.yaml is hashed instead: a change of any dependency will render all the pages again',
-        ),
+        `⚠ render cache: ${fallbackReason}, pnpm-lock.yaml is hashed instead: a change of any dependency will ` +
+          'render all the pages again',
       );
     }
     result = computeFingerprint(resolved ? [serverBuildDir] : [serverBuildDir, 'pnpm-lock.yaml'], (path, contents) => {
-      if (!/\.[cm]?js$/.test(path)) {
+      if (!scriptFile.test(path)) {
         return contents;
       }
       return contents.toString('utf8').replace(prerenderPathsDeclaration, () => {
         found = true;
         return 'var prerender = [];';
       });
-    }, packages);
+    }, dependencies);
     if (!found) {
       console.warn(
         '⚠ render cache: the list of the prerendered paths was not found in the server build, adding a page will ' +

@@ -371,11 +371,12 @@ function versionFilesHash(version: DocsVersion): string {
 /**
  * markdownCacheKey identifies the rendering of a page: its content, everything used to resolve its links (location of
  * the page, files of the version, version segment of the URL) and the code rendering it: the markdown is keyed on
- * the modules imported from this one, the packages they import and `website.yaml`.
+ * the modules imported from this one, the packages they import, `website.yaml` and `vite.config.ts` (how the code is
+ * bundled and resolved in the server build).
  */
 function markdownCacheKey(version: DocsVersion, page: PageFile, segment: string | undefined, markdown: string): string {
   return hashOf(
-    codeFingerprint('src/content/docs.server.ts', ['website.yaml']),
+    codeFingerprint('src/content/docs.server.ts', ['website.yaml', 'vite.config.ts']),
     JSON.stringify([version.source.id, version.manifest.id, version.manifest.ref, segment ?? null, page.relPath]),
     versionFilesHash(version),
     markdown,

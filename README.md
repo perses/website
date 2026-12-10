@@ -102,9 +102,10 @@ The build keeps the rendered markdown and the prerendered pages in `.cache/rende
 its content, its data (navigation, versions...) or the code used to render it changed since the previous build. For
 example, a new patch release of Perses doesn't render the pages of the previous versions again, unless their
 documentation changed. A change of the website code renders the pages again but reuses the rendered markdown, unless
-the change is in the modules imported by `src/content/docs.server.ts`. A dependency upgrade only matters when the
-package (or one of its dependencies) is imported by that code or by the server build. Delete `.cache/render/` to
-start from an empty cache.
+the change is in the modules imported by `src/content/docs.server.ts` or in `vite.config.ts`. A dependency upgrade only
+matters when the package (or one of its dependencies) is imported by that code or by the server build, and never for
+the type declarations (`@types/*`); a patch of a dependency (`pnpm patch`) renders everything again. Delete
+`.cache/render/` to start from an empty cache.
 
 Other commands: `pnpm lint` (oxlint), `pnpm typecheck`, `pnpm test` (vitest), `make checklicense` (license headers of
 the source files, requires Go; `make fixlicense` adds the missing ones).

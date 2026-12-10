@@ -114,6 +114,23 @@ function writePackages(root: string, packages: Record<string, string>) {
   }
 }
 
+// A lockfile with the two YAML documents written by pnpm (the package manager, then the dependencies), with a patch of
+// pkg-a in the second one, and an optional part that is not the patch.
+function lockfileWithPatch(hash: string, other = ''): string {
+  return [
+    '---',
+    "lockfileVersion: '9.0'",
+    'importers: {}',
+    '---',
+    "lockfileVersion: '9.0'",
+    'patchedDependencies:',
+    '  pkg-a@1.0.0:',
+    `    hash: ${hash}`,
+    '    path: patches/pkg-a@1.0.0.patch',
+    other,
+  ].join('\n');
+}
+
 describe('codeFingerprint', () => {
   const roots: string[] = [];
 
@@ -131,11 +148,12 @@ describe('codeFingerprint', () => {
     const root = mkdtempSync(join(tmpdir(), 'perses-website-code-'));
     roots.push(root);
     vi.stubEnv('WEBSITE_ROOT', root);
+    writePackages(root, packages);
+    // Written after the packages, so a file can replace the manifest of a package.
     for (const [path, contents] of Object.entries(files)) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       writeFileSync(join(root, path), contents);
     }
-    writePackages(root, packages);
   }
 
   const base = {
@@ -166,11 +184,35 @@ describe('codeFingerprint', () => {
     expect(fp({}, { 'pkg-md': '1.0.1' })).not.toBe(reference);
   });
 
+  it('changes with the patches of the dependencies', () => {
+    const reference = fp();
+    const patched = fp({ 'pnpm-lock.yaml': lockfileWithPatch('abc') });
+    expect(patched).not.toBe(reference);
+    expect(fp({ 'pnpm-lock.yaml': lockfileWithPatch('def') })).not.toBe(patched);
+    expect(fp({ 'pnpm-lock.yaml': lockfileWithPatch('abc', 'snapshots: {}') })).toBe(patched);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
   it('hashes src and the lockfile when an import cannot be resolved', () => {
     const missing = { 'src/content/docs.server.ts': "import p from 'not-installed';" };
     const reference = fp(missing);
     expect(fp({ ...missing, 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n# bump" })).not.toBe(reference);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unable to resolve'));
+    expect(fp({ ...missing, 'src/content/blog.server.ts': 'export const g = 2;' })).not.toBe(reference);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unable to resolve not-installed'));
+  });
+
+  it('hashes src and the lockfile when the dependencies cannot be listed', () => {
+    const invalid = { 'node_modules/pkg-md/package.json': '{' };
+    const reference = fp(invalid);
+    expect(fp({ ...invalid, 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n# bump" })).not.toBe(reference);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unable to list the dependencies ('));
+    expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining('unable to resolve'));
+  });
+
+  it('hashes src and the lockfile when the lockfile is invalid', () => {
+    const invalid = { 'pnpm-lock.yaml': 'patchedDependencies: [' };
+    expect(fp(invalid)).not.toBe(fp({ 'pnpm-lock.yaml': 'patchedDependencies: [ ' }));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unable to list the dependencies (invalid '));
   });
 });
 
@@ -237,10 +279,32 @@ describe('serverBuildFingerprint', () => {
     );
   });
 
+  it('changes with the patches of the dependencies', () => {
+    const code = `import { a } from "pkg-a";\n${prerender(['/'])}\n`;
+    const fp = (lockfile: string) => serverBuildFingerprint(serverBuild(code, { 'pkg-a': '1.0.0' }, lockfile));
+    const patched = fp(lockfileWithPatch('abc'));
+    expect(patched).not.toBe(fp(''));
+    expect(fp(lockfileWithPatch('def'))).not.toBe(patched);
+    expect(fp(lockfileWithPatch('abc', 'snapshots: {}'))).toBe(patched);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
   it('hashes the lockfile when a package imported by the server build cannot be resolved', () => {
     const code = `import { a } from "not-installed";\n${prerender(['/'])}\n`;
     expect(serverBuildFingerprint(serverBuild(code, {}, 'a'))).not.toBe(serverBuildFingerprint(serverBuild(code, {}, 'b')));
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unable to resolve'));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unable to resolve not-installed'));
+  });
+
+  it('hashes the lockfile when the packages of the server build cannot be listed', () => {
+    const code = `import { a } from "pkg-a";\n${prerender(['/'])}\n`;
+    const fp = (lockfile: string) => {
+      const dir = serverBuild(code, { 'pkg-a': '1.0.0' }, lockfile);
+      writeFileSync(join(dir, '../../node_modules/pkg-a/package.json'), '{');
+      return serverBuildFingerprint(dir);
+    };
+    expect(fp('a')).not.toBe(fp('b'));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('unable to list the dependencies ('));
+    expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining('unable to resolve'));
   });
 });
 
