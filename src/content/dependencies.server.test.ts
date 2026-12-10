@@ -49,6 +49,21 @@ describe('parseImports', () => {
       'pkg-cjs',
     ]);
   });
+
+  it('lists the imports written with comments', () => {
+    expect(parseImports("import {\n  a, // why\n} from './a.ts'")).toEqual(['./a.ts']);
+    expect(parseImports("import { a /* x */ } from './b.ts'")).toEqual(['./b.ts']);
+    expect(parseImports("import(/* @vite-ignore */ 'pkg')")).toEqual(['pkg']);
+    expect(parseImports("import(\n  // why\n  'pkg-line',\n)")).toEqual(['pkg-line']);
+    expect(parseImports("import('pkg-json', { with: { type: 'json' } })")).toEqual(['pkg-json']);
+  });
+
+  it('stops a type-only statement at the next statement', () => {
+    expect(parseImports("export type {\n  A,\n}\nimport { c } from './c.ts'")).toEqual(['./c.ts']);
+    expect(parseImports("export type { V } from 'types-export'\nimport { d } from './d.ts'")).toEqual(['./d.ts']);
+    expect(parseImports("import type { T } from 'types-only'\nexport { e } from './e.ts'")).toEqual(['./e.ts']);
+    expect(parseImports("import type {\n  T,\n}\nexport * from './f.ts'")).toEqual(['./f.ts']);
+  });
 });
 
 describe('the modules of the documentation pipeline', () => {

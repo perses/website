@@ -17,18 +17,27 @@ import { findPackageJSON, isBuiltin } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// The runtime import syntaxes, with a string literal as specifier:
+// A line or block comment. Each comment matches in one way only, so that a failed match doesn't backtrack in it.
+const comment = String.raw`//[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/`;
+// Spaces and comments between two tokens.
+const gap = String.raw`(?:\s|${comment})*`;
+// The names between the keyword and the from clause: punctuation, comments, and whole words except the keywords of
+// another statement, so that a type-only statement without semicolon doesn't extend over the next import.
+const names = String.raw`(?:[\s,*{}]|${comment}|(?!\b(?:import|export)\b)[\w$]+(?![\w$]))*?`;
+
+// The runtime import syntaxes, with a string literal as specifier, possibly with comments between the tokens:
 // - static imports and re-exports with a from clause, possibly on several lines, with or without spaces (bundles): the
 //   `type` group is set for the type-only statements,
 // - side-effect imports (the keyword followed by the string only),
-// - dynamic imports,
+// - dynamic imports, possibly with options after the specifier,
 // - calls of the `__require` helper of the bundles (CommonJS interop), not the plain calls of require, which are
 //   mostly found in the comments of the bundled packages.
 const importPattern = new RegExp(
   [
-    String.raw`\b(?:import|export)\s*(?<type>type\s+(?!from\b))?[\w$\s,*{}]*?\bfrom\s*(?<q1>['"])(?<from>[^'"\n]+)\k<q1>`,
-    String.raw`\bimport\s*(?<q2>['"])(?<bare>[^'"\n]+)\k<q2>`,
-    String.raw`\bimport\s*\(\s*(?<q3>['"])(?<dynamic>[^'"\n]+)\k<q3>\s*\)`,
+    String.raw`\b(?:import|export)${gap}(?<type>type\s+(?!from\b))?${names}` +
+      String.raw`\bfrom${gap}(?<q1>['"])(?<from>[^'"\n]+)\k<q1>`,
+    String.raw`\bimport${gap}(?<q2>['"])(?<bare>[^'"\n]+)\k<q2>`,
+    String.raw`\bimport${gap}\(${gap}(?<q3>['"])(?<dynamic>[^'"\n]+)\k<q3>${gap}[,)]`,
     String.raw`\b__require\s*\(\s*(?<q4>['"])(?<required>[^'"\n]+)\k<q4>\s*\)`,
   ].join('|'),
   'g'
@@ -37,7 +46,8 @@ const importPattern = new RegExp(
 /**
  * Lists the runtime import specifiers of the code (relative and bare), unique, in order of appearance. It excludes the
  * type-only imports and exports and the Node.js builtins (`node:fs`, `path`), and includes the calls of the `__require`
- * helper of the bundles with a string literal. The code is not tokenized: an import written in a comment or in a string is listed too.
+ * helper of the bundles with a string literal. The code is not tokenized: an import written in a comment or in a
+ * string is listed too.
  */
 export function parseImports(code: string): string[] {
   const specifiers = new Set<string>();
