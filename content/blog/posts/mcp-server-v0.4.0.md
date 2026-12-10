@@ -49,7 +49,7 @@ support it, the view then tells the agent the new time range, so you can keep as
 
 In this release, the panels show Prometheus metrics. The view isn't tied to Prometheus: it uses the same panel plugins
 as Perses, so we plan to add panels for other data, such as logs and traces, in the next releases. Follow
-[#155](https://github.com/perses/mcp-server/issues/155) to see the progress.
+[this issue](https://github.com/perses/mcp-server/issues/155) to see the progress.
 
 ## Perses panels in any agent
 
