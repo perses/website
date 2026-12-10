@@ -1,7 +1,6 @@
 ---
 date: 2026-12-10
 slug: release-mcp-server-v040
-draft: true
 categories:
   - Release notes
 authors:
