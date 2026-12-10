@@ -63,8 +63,9 @@ the content of the documentation in its repository, and the navigation in the `d
 - The render cache reuses a prerendered page when the server build, the path and the loader data are the same: a page
   must render only from its loader data (no clock, randomness or file read while rendering), and the loader data must
   be plain JSON to be cached. Keep the data of a page to what it displays, so a release or a change of another page
-  doesn't invalidate it. The rendered markdown is keyed by the page, its version and the content of `src/content`,
-  `src/utils`, `website.yaml` and `pnpm-lock.yaml`: code changing the rendered markdown must live there.
+  doesn't invalidate it. The rendered markdown is keyed by the page, its version, the modules imported (statically) from
+  `src/content/docs.server.ts`, the installed versions of the packages they import, and `website.yaml`: code changing
+  the rendered markdown must be imported from there, and must not read other files of the website.
 - Build-time modules import each other with explicit `.ts` extensions, so `scripts/sync-content.ts` runs with the type
   stripping of Node.js (`node scripts/sync-content.ts`), without bundler.
 - Keep the URLs stable. The URLs of the previous mkdocs website (`/perses/docs/...`, `/plugins/docs/...`, blog posts,

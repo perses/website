@@ -20,7 +20,7 @@ import { loadManifest, type ManifestVersion } from './manifest.server.ts';
 import { isExternalUrl, splitUrl, type UrlResolver } from './markdown/links.server.ts';
 import { markdownTitle, renderMarkdown } from './markdown/render.server.ts';
 import { generateNav, type NavEntry, parseNav } from './nav.server.ts';
-import { fingerprint, hashOf, readCacheEntry, renderCacheEnabled, writeCacheEntry } from './render-cache.server.ts';
+import { codeFingerprint, hashOf, readCacheEntry, renderCacheEnabled, writeCacheEntry } from './render-cache.server.ts';
 import type {
   DocsPageData,
   MarkdownContent,
@@ -357,10 +357,6 @@ export function createDocsUrlResolver(
   };
 }
 
-// The code and the configuration used to render the markdown of the documentation (pipeline, URL resolution, legacy
-// URLs, dependencies). The pages rendered by a previous build are reused as long as they don't change.
-const markdownCodeInputs = ['src/content', 'src/utils', 'website.yaml', 'pnpm-lock.yaml'];
-
 const versionFilesHashes = new WeakMap<DocsVersion, string>();
 
 function versionFilesHash(version: DocsVersion): string {
@@ -374,11 +370,12 @@ function versionFilesHash(version: DocsVersion): string {
 
 /**
  * markdownCacheKey identifies the rendering of a page: its content, everything used to resolve its links (location of
- * the page, files of the version, version segment of the URL) and the code rendering it.
+ * the page, files of the version, version segment of the URL) and the code rendering it: the markdown is keyed on
+ * the modules imported from this one, the packages they import and `website.yaml`.
  */
 function markdownCacheKey(version: DocsVersion, page: PageFile, segment: string | undefined, markdown: string): string {
   return hashOf(
-    fingerprint(markdownCodeInputs),
+    codeFingerprint('src/content/docs.server.ts', ['website.yaml']),
     JSON.stringify([version.source.id, version.manifest.id, version.manifest.ref, segment ?? null, page.relPath]),
     versionFilesHash(version),
     markdown,

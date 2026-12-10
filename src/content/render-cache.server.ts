@@ -14,8 +14,10 @@
 // The render cache keeps the result of the most expensive steps of the build from one build to the next, in
 // `.cache/render/`:
 // - `markdown/`: the rendered markdown of the documentation pages, keyed by the content of the page, everything used to
-//   resolve its links and the code of the markdown pipeline,
-// - `pages/`: the prerendered HTML pages, keyed by the server build, the URL and the data of the loaders.
+//   resolve its links, the modules imported by the documentation module, the installed versions of the packages they
+//   import and `website.yaml`,
+// - `pages/`: the prerendered HTML pages, keyed by the server build (with the installed versions of the packages it
+//   imports), the URL and the data of the loaders.
 // An entry is a pure function of its key, so it is reused as is: only the pages whose content, data or code changed are
 // rendered again. At the end of the build, the entries that were not used are removed.
 import { createHash, type Hash } from 'node:crypto';
@@ -212,22 +214,6 @@ function warnOnce(message: string) {
 
 function unresolvedMessage(unresolved: string[], fallback: string): string {
   return `⚠ render cache: unable to resolve ${unresolved.join(', ')}, ${fallback}`;
-}
-
-const fingerprints = new Map<string, string>();
-
-/**
- * fingerprint hashes the files and the directories at the given paths (relative to the root of the website), without
- * the test files, with the version of Node.js. It is computed once per process.
- */
-export function fingerprint(paths: string[]): string {
-  const id = paths.join('\0');
-  let result = fingerprints.get(id);
-  if (result === undefined) {
-    result = computeFingerprint(paths, rawContents);
-    fingerprints.set(id, result);
-  }
-  return result;
 }
 
 const codeFingerprints = new Map<string, string>();
