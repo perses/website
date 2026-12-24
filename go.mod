@@ -1,21 +1,21 @@
 module dac
 
-go 1.27.3
+go 1.27.5
 
 require (
-	github.com/perses/perses v0.55.1
-	github.com/perses/plugins/barchart v0.14.1
-	github.com/perses/plugins/gaugechart v0.14.1
-	github.com/perses/plugins/heatmapchart v0.6.1
-	github.com/perses/plugins/histogramchart v0.13.1
-	github.com/perses/plugins/markdown v0.13.1
-	github.com/perses/plugins/piechart v0.15.1
-	github.com/perses/plugins/prometheus v0.59.1
-	github.com/perses/plugins/statchart v0.15.1
-	github.com/perses/plugins/statushistorychart v0.14.1
-	github.com/perses/plugins/table v0.14.1
-	github.com/perses/plugins/timeserieschart v0.14.1
-	github.com/perses/plugins/timeseriestable v0.13.1
+	github.com/perses/perses v0.55.2
+	github.com/perses/plugins/barchart v0.14.2
+	github.com/perses/plugins/gaugechart v0.14.2
+	github.com/perses/plugins/heatmapchart v0.6.2
+	github.com/perses/plugins/histogramchart v0.13.2
+	github.com/perses/plugins/markdown v0.13.2
+	github.com/perses/plugins/piechart v0.15.2
+	github.com/perses/plugins/prometheus v0.59.2
+	github.com/perses/plugins/statchart v0.15.2
+	github.com/perses/plugins/statushistorychart v0.14.2
+	github.com/perses/plugins/table v0.14.2
+	github.com/perses/plugins/timeserieschart v0.14.2
+	github.com/perses/plugins/timeseriestable v0.13.2
 )
 
 require (
